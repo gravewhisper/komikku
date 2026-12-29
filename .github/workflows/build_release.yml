@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   prepare-build:
+    if: github.repository == 'komikku-app/komikku'
     runs-on: 'ubuntu-24.04'
     outputs:
       VERSION_TAG: ${{ steps.get_tag.outputs.VERSION_TAG }}

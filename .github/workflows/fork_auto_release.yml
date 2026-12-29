@@ -1,0 +1,225 @@
+name: Fork Auto-Sync & Release
+
+on:
+  schedule:
+    # Daily check for new upstream Komikku releases
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      force_release_tag:
+        description: 'Optional tag to build from current master (e.g. v1.14.3-scan1) without waiting for upstream'
+        required: false
+        default: ''
+
+concurrency:
+  group: fork-auto-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync-and-release:
+    name: Sync upstream & publish signed release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout fork master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Check latest upstream Komikku release
+        id: check_upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_TAG: ${{ inputs.force_release_tag }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$FORCE_TAG" ]; then
+            echo "SHOULD_BUILD=true" >> "$GITHUB_OUTPUT"
+            echo "NEED_MERGE=false" >> "$GITHUB_OUTPUT"
+            echo "RELEASE_TAG=$FORCE_TAG" >> "$GITHUB_OUTPUT"
+            echo "UPSTREAM_NOTES=Manual fork release built from master." >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          UPSTREAM_JSON=$(curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/komikku-app/komikku/releases/latest")
+
+          LATEST_TAG=$(echo "$UPSTREAM_JSON" | jq -r '.tag_name // empty')
+          if [ -z "$LATEST_TAG" ]; then
+            echo "Could not determine latest upstream release tag."
+            echo "SHOULD_BUILD=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Latest upstream release: $LATEST_TAG"
+
+          # Check if our fork already has a release for this tag
+          if gh release view "$LATEST_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Fork already has release $LATEST_TAG. Nothing to do."
+            echo "SHOULD_BUILD=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Check if our master already contains this tag (e.g. initial v1.14.3 already merged)
+          git remote add upstream https://github.com/komikku-app/komikku.git
+          git fetch upstream tag "$LATEST_TAG" --no-tags
+
+          if git merge-base --is-ancestor "refs/tags/$LATEST_TAG" HEAD; then
+            echo "master already contains $LATEST_TAG."
+            # Build initial release only on manual dispatch, not on scheduled cron
+            if [ "${{ github.event_name }}" = "schedule" ]; then
+              echo "Skipping automatic rebuild of already-merged tag $LATEST_TAG."
+              echo "SHOULD_BUILD=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "NEED_MERGE=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "NEED_MERGE=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "SHOULD_BUILD=true" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_TAG=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+
+          BODY=$(echo "$UPSTREAM_JSON" | jq -r '.body // ""')
+          {
+            echo "UPSTREAM_NOTES<<EOF_UPSTREAM_NOTES"
+            echo "$BODY"
+            echo "EOF_UPSTREAM_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Merge upstream release into master
+        if: steps.check_upstream.outputs.SHOULD_BUILD == 'true' && steps.check_upstream.outputs.NEED_MERGE == 'true'
+        id: merge_upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.check_upstream.outputs.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git merge --no-edit "refs/tags/$RELEASE_TAG"; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U || true)
+            git merge --abort || true
+
+            ISSUE_TITLE="Upstream sync conflict for $RELEASE_TAG"
+            EXISTING=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"$ISSUE_TITLE\" in:title" --json number -q '.[0].number // empty')
+            if [ -z "$EXISTING" ]; then
+              gh issue create \
+                --repo "${{ github.repository }}" \
+                --title "$ISSUE_TITLE" \
+                --body "$(cat <<EOF
+          Automatic merge of upstream Komikku **$RELEASE_TAG** into \`master\` hit merge conflicts and was safely aborted.
+
+          ### Conflicting files
+          \`\`\`
+          ${CONFLICTS:-unknown}
+          \`\`\`
+
+          ### How to resolve locally
+          \`\`\`bash
+          git fetch upstream --tags
+          git checkout master
+          git merge $RELEASE_TAG
+          # resolve conflicts, then:
+          git push origin master
+          \`\`\`
+          Once pushed, run **Actions → Fork Auto-Sync & Release → Run workflow** to publish the signed \`$RELEASE_TAG\` APK.
+          EOF
+          )"
+            fi
+            echo "::error::Merge conflict with upstream $RELEASE_TAG. Opened GitHub issue for notification."
+            exit 1
+          fi
+
+          # Push merged master (handle workflow-file permission limitation gracefully)
+          if ! git push origin HEAD:master; then
+            ISSUE_TITLE="Upstream sync needs local push for $RELEASE_TAG"
+            EXISTING=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"$ISSUE_TITLE\" in:title" --json number -q '.[0].number // empty')
+            if [ -z "$EXISTING" ]; then
+              gh issue create \
+                --repo "${{ github.repository }}" \
+                --title "$ISSUE_TITLE" \
+                --body "$(cat <<EOF
+          Upstream **$RELEASE_TAG** merged cleanly, but GitHub Actions' default \`GITHUB_TOKEN\` cannot push changes under \`.github/workflows/\`.
+
+          ### Finish in 3 commands locally
+          \`\`\`bash
+          git fetch upstream --tags
+          git checkout master
+          git merge $RELEASE_TAG
+          git push origin master
+          \`\`\`
+          Then trigger **Actions → Fork Auto-Sync & Release → Run workflow** to build and publish \`$RELEASE_TAG\`.
+          EOF
+          )"
+            fi
+            echo "::error::Could not push merged master (likely workflow file changes). Opened GitHub issue."
+            exit 1
+          fi
+
+      - name: Set up JDK
+        if: steps.check_upstream.outputs.SHOULD_BUILD == 'true'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+
+      - name: Set up Gradle
+        if: steps.check_upstream.outputs.SHOULD_BUILD == 'true'
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+
+      - name: Run format check & scanner tests
+        if: steps.check_upstream.outputs.SHOULD_BUILD == 'true'
+        run: ./gradlew :app:spotlessCheck :app:testDebugUnitTest --tests "eu.kanade.tachiyomi.ui.browse.scanner.TitleScanExtractorTest"
+
+      - name: Build release APKs
+        if: steps.check_upstream.outputs.SHOULD_BUILD == 'true'
+        run: ./gradlew :app:assembleRelease -Penable-updater
+
+      - name: Sign release APKs
+        if: steps.check_upstream.outputs.SHOULD_BUILD == 'true'
+        uses: r0adkll/sign-android-release@f30bdd30588842ac76044ecdbd4b6d0e3e813478
+        with:
+          releaseDirectory: app/build/outputs/apk/release
+          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
+          alias: ${{ secrets.ALIAS }}
+          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
+          keyPassword: ${{ secrets.KEY_PASSWORD }}
+        env:
+          BUILD_TOOLS_VERSION: '35.0.1'
+
+      - name: Prepare release assets
+        if: steps.check_upstream.outputs.SHOULD_BUILD == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.check_upstream.outputs.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          mv app/build/outputs/apk/release/app-arm64-v8a-release-unsigned-signed.apk "Komikku-arm64-v8a-${RELEASE_TAG}.apk"
+          mv app/build/outputs/apk/release/app-universal-release-unsigned-signed.apk "Komikku-${RELEASE_TAG}.apk"
+
+      - name: Publish GitHub Release
+        if: steps.check_upstream.outputs.SHOULD_BUILD == 'true'
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ steps.check_upstream.outputs.RELEASE_TAG }}
+          name: Komikku ${{ steps.check_upstream.outputs.RELEASE_TAG }} (Title Scanner Fork)
+          body: |
+            Includes the custom **Title Scanner** feature (offline camera OCR + optional Gemini AI extraction + pinned-source search).
+
+            ---
+
+            ${{ steps.check_upstream.outputs.UPSTREAM_NOTES }}
+          files: |
+            Komikku-arm64-v8a-${{ steps.check_upstream.outputs.RELEASE_TAG }}.apk
+            Komikku-${{ steps.check_upstream.outputs.RELEASE_TAG }}.apk
+          draft: false
+          prerelease: false
+          token: ${{ secrets.GITHUB_TOKEN }}
