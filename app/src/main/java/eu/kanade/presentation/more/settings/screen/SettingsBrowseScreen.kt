@@ -1,5 +1,9 @@
 package eu.kanade.presentation.more.settings.screen
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
@@ -15,9 +19,11 @@ import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.screen.browse.ExtensionStoresScreen
+import eu.kanade.presentation.more.settings.widget.EditTextPreferenceWidget
 import eu.kanade.tachiyomi.ui.category.sources.SourceCategoryScreen
 import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.authenticate
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.launch
 import mihon.domain.extension.interactor.GetExtensionStoreCountAsFlow
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
@@ -146,6 +152,71 @@ object SettingsBrowseScreen : SearchableSettings {
                         subtitle = pluralStringResource(MR.plurals.num_repos, reposCount.toInt(), reposCount),
                         onClick = {
                             navigator.push(ExtensionStoresScreen())
+                        },
+                    ),
+                ),
+            ),
+            Preference.PreferenceGroup(
+                title = stringResource(KMR.strings.pref_category_title_scanner),
+                preferenceItems = persistentListOf(
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = sourcePreferences.titleScanPinnedSourcesOnly,
+                        title = stringResource(KMR.strings.pref_title_scan_pinned_only),
+                        subtitle = stringResource(KMR.strings.pref_title_scan_pinned_only_summary),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = sourcePreferences.titleScanAiEnabled,
+                        title = stringResource(KMR.strings.pref_title_scan_ai_enabled),
+                        subtitle = stringResource(KMR.strings.pref_title_scan_ai_enabled_summary),
+                    ),
+                    Preference.PreferenceItem.CustomPreference(
+                        title = stringResource(KMR.strings.pref_title_scan_gemini_api_key),
+                    ) {
+                        val apiKey by sourcePreferences.titleScanGeminiApiKey.collectAsState()
+                        EditTextPreferenceWidget(
+                            title = stringResource(KMR.strings.pref_title_scan_gemini_api_key),
+                            subtitle = stringResource(
+                                if (apiKey.isBlank()) {
+                                    KMR.strings.pref_title_scan_gemini_api_key_not_set
+                                } else {
+                                    KMR.strings.pref_title_scan_gemini_api_key_set
+                                },
+                            ),
+                            icon = null,
+                            value = apiKey,
+                            widget = if (apiKey.isNotBlank()) {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            sourcePreferences.titleScanGeminiApiKey.set("")
+                                            sourcePreferences.titleScanAiEnabled.set(false)
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = stringResource(MR.strings.action_delete),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            onConfirm = { newValue ->
+                                sourcePreferences.titleScanGeminiApiKey.set(newValue.trim())
+                                true
+                            },
+                        )
+                    },
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = sourcePreferences.titleScanGeminiModel,
+                        title = stringResource(KMR.strings.pref_title_scan_gemini_model),
+                        subtitle = "%s",
+                        onValueChanged = { newValue ->
+                            val trimmed = newValue.trim().ifBlank { "gemini-3.5-flash-lite" }
+                            scope.launch {
+                                sourcePreferences.titleScanGeminiModel.set(trimmed)
+                            }
+                            true
                         },
                     ),
                 ),

@@ -301,6 +301,13 @@
  # Keep apache http client
  -keep class org.apache.http.** { *; }
 
+# ML Kit (Title Scanner) - keep registrars and reflection-loaded internal classes under R8 full mode
+-keep class com.google.mlkit.** { *; }
+-keep class * implements com.google.firebase.components.ComponentRegistrar { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_text_common.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_common.** { *; }
+-keep class com.google.android.gms.internal.mlkit_common.** { *; }
+
 # Suggested rules
 -dontwarn com.oracle.svm.core.annotate.AutomaticFeature
 -dontwarn com.oracle.svm.core.annotate.Delete

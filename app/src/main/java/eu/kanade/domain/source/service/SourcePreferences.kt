@@ -157,6 +157,15 @@ class SourcePreferences(
     // KMK -->
     val relatedMangas: Preference<Boolean> = preferenceStore.getBoolean("related_mangas", true)
 
+    // Title Scanner
+    val titleScanAiEnabled: Preference<Boolean> = preferenceStore.getBoolean("title_scan_ai_enabled", false)
+    val titleScanGeminiApiKey: Preference<String> = preferenceStore.getString(
+        Preference.privateKey("title_scan_gemini_api_key"),
+        "",
+    )
+    val titleScanGeminiModel: Preference<String> = preferenceStore.getString("title_scan_gemini_model", "gemini-3.5-flash-lite")
+    val titleScanPinnedSourcesOnly: Preference<Boolean> = preferenceStore.getBoolean("title_scan_pinned_sources_only", true)
+
     companion object {
         const val PINNED_SOURCES_PREF_KEY = "pinned_catalogues"
     }

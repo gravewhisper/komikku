@@ -335,6 +335,11 @@ dependencies {
 
     // ZXing Android Embedded
     implementation(sylibs.zxing.android.embedded)
+
+    // Title Scanner (CameraX + ML Kit OCR)
+    implementation(libs.bundles.androidx.camera)
+    implementation(libs.mlkit.textRecognition)
+    implementation(sylibs.exifinterface)
 }
 
 androidComponents {
