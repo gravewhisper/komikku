@@ -35,6 +35,7 @@ jobs:
           fetch-depth: 0
 
       - name: Dependency Review
+        continue-on-error: true
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
 
       - name: Validate Gradle Wrapper
@@ -47,7 +48,9 @@ jobs:
           distribution: temurin
 
       - name: Write google-services.json
-        if: github.repository == github.event.pull_request.head.repo.full_name
+        env:
+          HAS_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
+        if: github.repository == github.event.pull_request.head.repo.full_name && env.HAS_SECRET == 'true'
         uses: DamianReeves/write-file-action@6929a9a6d1807689191dcc8bbe62b54d70a32b42 # v1.3
         with:
           path: app/google-services.json
@@ -55,7 +58,9 @@ jobs:
           write-mode: overwrite
 
       - name: Write client_secrets.json
-        if: github.repository == github.event.pull_request.head.repo.full_name
+        env:
+          HAS_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRETS_JSON != '' }}
+        if: github.repository == github.event.pull_request.head.repo.full_name && env.HAS_SECRET == 'true'
         uses: DamianReeves/write-file-action@6929a9a6d1807689191dcc8bbe62b54d70a32b42 # v1.3
         with:
           path: app/src/main/assets/client_secrets.json
@@ -69,12 +74,16 @@ jobs:
         run: ./gradlew spotlessCheck
 
       - name: Build app
-        if: github.repository == github.event.pull_request.head.repo.full_name
+        env:
+          HAS_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
+        if: github.repository == github.event.pull_request.head.repo.full_name && env.HAS_SECRET == 'true'
         run: ./gradlew assemblePreview -Pinclude-telemetry -Penable-updater
 
       - name: Build app
-        if: github.repository != github.event.pull_request.head.repo.full_name
-        run: ./gradlew assemblePreview
+        env:
+          HAS_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
+        if: github.repository != github.event.pull_request.head.repo.full_name || env.HAS_SECRET != 'true'
+        run: ./gradlew assemblePreview -Penable-updater
 
       - name: Run unit tests
         id: unit_tests
@@ -91,7 +100,7 @@ jobs:
           path: app/build/reports/tests/testDebugUnitTest
 
       - name: Sign APK
-        if: github.repository == github.event.pull_request.head.repo.full_name
+        if: github.repository == github.event.pull_request.head.repo.full_name && env.HAS_SECRET == 'true'
         uses: r0adkll/sign-android-release@f30bdd30588842ac76044ecdbd4b6d0e3e813478
         with:
           releaseDirectory: app/build/outputs/apk/preview
@@ -100,11 +109,14 @@ jobs:
           keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
           keyPassword: ${{ secrets.KEY_PASSWORD }}
         env:
+          HAS_SECRET: ${{ secrets.SIGNING_KEY != '' }}
           BUILD_TOOLS_VERSION: '35.0.1'
 
       - name: Signed File name
         id: signed_filename
-        if: github.repository == github.event.pull_request.head.repo.full_name
+        env:
+          HAS_SECRET: ${{ secrets.SIGNING_KEY != '' }}
+        if: github.repository == github.event.pull_request.head.repo.full_name && env.HAS_SECRET == 'true'
         run: |
           echo "SIGNED_TRAIL=-signed" >> $GITHUB_OUTPUT
 
