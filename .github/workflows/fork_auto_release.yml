@@ -67,19 +67,35 @@ jobs:
             exit 0
           fi
 
-          # Check if our master already contains this tag (e.g. initial v1.14.3 already merged)
+          # Upstream tags releases on its diverged `stable` branch, while this fork
+          # tracks `upstream/master` (which bumps `versionName` to match each release).
           git remote add upstream https://github.com/komikku-app/komikku.git
-          git fetch upstream tag "$LATEST_TAG" --no-tags
+          git fetch upstream master --no-tags
 
-          if git merge-base --is-ancestor "refs/tags/$LATEST_TAG" HEAD; then
-            echo "master already contains $LATEST_TAG."
-            # Build initial release only on manual dispatch, not on scheduled cron
+          version_ge() {
+            [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]
+          }
+
+          LATEST_VERSION="${LATEST_TAG#v}"
+          FORK_VERSION=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)
+          UPSTREAM_MASTER_VERSION=$(git show upstream/master:app/build.gradle.kts | sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' | head -n1)
+
+          echo "Fork master version: $FORK_VERSION"
+          echo "Upstream master version: $UPSTREAM_MASTER_VERSION"
+
+          if [ -n "$FORK_VERSION" ] && version_ge "$FORK_VERSION" "$LATEST_VERSION"; then
+            echo "Fork master already has version $FORK_VERSION (>= $LATEST_VERSION)."
+            # Build release for an already-included version only on manual dispatch
             if [ "${{ github.event_name }}" = "schedule" ]; then
-              echo "Skipping automatic rebuild of already-merged tag $LATEST_TAG."
+              echo "Skipping automatic rebuild of already-included release $LATEST_TAG."
               echo "SHOULD_BUILD=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "NEED_MERGE=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$UPSTREAM_MASTER_VERSION" ] || ! version_ge "$UPSTREAM_MASTER_VERSION" "$LATEST_VERSION"; then
+            echo "Upstream released $LATEST_TAG on stable, waiting for upstream/master (currently ${UPSTREAM_MASTER_VERSION:-unknown}) to bump to $LATEST_VERSION."
+            echo "SHOULD_BUILD=false" >> "$GITHUB_OUTPUT"
+            exit 0
           else
             echo "NEED_MERGE=true" >> "$GITHUB_OUTPUT"
           fi
@@ -94,7 +110,7 @@ jobs:
             echo "EOF_UPSTREAM_NOTES"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Merge upstream release into master
+      - name: Merge upstream master into fork master
         if: steps.check_upstream.outputs.SHOULD_BUILD == 'true' && steps.check_upstream.outputs.NEED_MERGE == 'true'
         id: merge_upstream
         env:
@@ -105,18 +121,26 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          if ! git merge --no-edit "refs/tags/$RELEASE_TAG"; then
+          notify_issue() {
+            local title="$1"
+            local body="$2"
+            local existing
+            if ! existing=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"$title\" in:title" --json number -q '.[0].number // empty' 2>&1); then
+              echo "::warning::Could not query GitHub issues ($existing)."
+              return 0
+            fi
+            if [ -z "$existing" ]; then
+              gh issue create --repo "${{ github.repository }}" --title "$title" --body "$body" \
+                || echo "::warning::Could not create GitHub issue for notification."
+            fi
+          }
+
+          if ! git merge --no-edit upstream/master; then
             CONFLICTS=$(git diff --name-only --diff-filter=U || true)
             git merge --abort || true
 
-            ISSUE_TITLE="Upstream sync conflict for $RELEASE_TAG"
-            EXISTING=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"$ISSUE_TITLE\" in:title" --json number -q '.[0].number // empty')
-            if [ -z "$EXISTING" ]; then
-              gh issue create \
-                --repo "${{ github.repository }}" \
-                --title "$ISSUE_TITLE" \
-                --body "$(cat <<EOF
-          Automatic merge of upstream Komikku **$RELEASE_TAG** into \`master\` hit merge conflicts and was safely aborted.
+            notify_issue "Upstream sync conflict for $RELEASE_TAG" "$(cat <<EOF
+          Automatic merge of \`upstream/master\` for Komikku **$RELEASE_TAG** into \`master\` hit merge conflicts and was safely aborted.
 
           ### Conflicting files
           \`\`\`
@@ -125,43 +149,35 @@ jobs:
 
           ### How to resolve locally
           \`\`\`bash
-          git fetch upstream --tags
+          git fetch upstream master
           git checkout master
-          git merge $RELEASE_TAG
+          git merge upstream/master
           # resolve conflicts, then:
           git push origin master
           \`\`\`
           Once pushed, run **Actions → Fork Auto-Sync & Release → Run workflow** to publish the signed \`$RELEASE_TAG\` APK.
           EOF
           )"
-            fi
-            echo "::error::Merge conflict with upstream $RELEASE_TAG. Opened GitHub issue for notification."
+            echo "::error::Merge conflict with upstream/master for $RELEASE_TAG."
             exit 1
           fi
 
           # Push merged master (handle workflow-file permission limitation gracefully)
           if ! git push origin HEAD:master; then
-            ISSUE_TITLE="Upstream sync needs local push for $RELEASE_TAG"
-            EXISTING=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"$ISSUE_TITLE\" in:title" --json number -q '.[0].number // empty')
-            if [ -z "$EXISTING" ]; then
-              gh issue create \
-                --repo "${{ github.repository }}" \
-                --title "$ISSUE_TITLE" \
-                --body "$(cat <<EOF
-          Upstream **$RELEASE_TAG** merged cleanly, but GitHub Actions' default \`GITHUB_TOKEN\` cannot push changes under \`.github/workflows/\`.
+            notify_issue "Upstream sync needs local push for $RELEASE_TAG" "$(cat <<EOF
+          \`upstream/master\` for **$RELEASE_TAG** merged cleanly, but GitHub Actions' default \`GITHUB_TOKEN\` cannot push changes under \`.github/workflows/\`.
 
-          ### Finish in 3 commands locally
+          ### Finish in 4 commands locally
           \`\`\`bash
-          git fetch upstream --tags
+          git fetch upstream master
           git checkout master
-          git merge $RELEASE_TAG
+          git merge upstream/master
           git push origin master
           \`\`\`
           Then trigger **Actions → Fork Auto-Sync & Release → Run workflow** to build and publish \`$RELEASE_TAG\`.
           EOF
           )"
-            fi
-            echo "::error::Could not push merged master (likely workflow file changes). Opened GitHub issue."
+            echo "::error::Could not push merged master (likely workflow file changes)."
             exit 1
           fi
 
